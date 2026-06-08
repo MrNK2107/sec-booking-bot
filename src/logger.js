@@ -27,4 +27,15 @@ function error(message, err) {
   }
 }
 
-module.exports = { log, error };
+/**
+ * Creates a prefixed logger for a specific bot instance.
+ * @param {string} label - e.g. "[Target 1 | 8 a.m.]"
+ */
+function createLogger(label) {
+  return {
+    log: (message) => log(`${label} ${message}`),
+    error: (message, err) => error(`${label} ${message}`, err),
+  };
+}
+
+module.exports = { log, error, createLogger };
