@@ -40,7 +40,17 @@ Without `ADMIN_PASSWORD` the dashboard only listens on localhost. Set `ADMIN_PAS
 
 Event types and usual times live in `src/catalog.js` (`EVENT_TYPES`, `TIME_SLOTS`, `VENUES`).
 
-## Deploy to Render
+## Run free on GitHub Actions
+
+`.github/workflows/book.yml` runs the bot on GitHub's servers, free within the 2,000 Actions minutes/month of a private repo.
+
+1. Add your portal login as repo secrets: **Settings → Secrets and variables → Actions → New repository secret**: `SEC_USERNAME` and `SEC_PASSWORD`.
+2. **Actions → Book a slot → Run workflow**, pick event, date, start time from the dropdowns, then Run. Leave *Dry run* ticked to only check.
+3. Open the run to see the log; screenshots are under *Artifacts*.
+
+To book `targets.json` automatically every evening when booking windows open (7 p.m. IST), uncomment the `schedule` block.
+
+## Deploy to Render (paid)
 
 `render.yaml` defines one Docker web service (plan `1c-2g`, Singapore, health check `/healthz`).
 

@@ -1,0 +1,124 @@
+name: Book a slot
+
+on:
+  workflow_dispatch:
+    inputs:
+      event:
+        description: Event
+        type: choice
+        options:
+          - Module Assessment
+          - CIA-II EXAM
+          - VIVA
+          - SCOFT First-Year UG Learners Individual Photographs
+          - Assetto Corsa Car Gameplay Experience
+          - Hogwarts Legacy Gameplay Experience
+          - X-Plane 12 Flight Simulation Experience
+      date:
+        description: Date
+        type: choice
+        options: [today, tomorrow]
+      time:
+        description: Start time
+        type: choice
+        options:
+          - 8 a.m.
+          - 9 a.m.
+          - 9:45 a.m.
+          - 10:15 a.m.
+          - 10:30 a.m.
+          - 10:45 a.m.
+          - 1:15 p.m.
+          - 1:45 p.m.
+          - 2 p.m.
+          - 2:15 p.m.
+          - 3 p.m.
+          - 3:30 p.m.
+          - 3:45 p.m.
+          - any
+      venue:
+        description: Venue (blank = any)
+        type: string
+        required: false
+      purpose:
+        description: Purpose
+        type: string
+        default: Academic requirement
+      minutes:
+        description: Keep trying for (minutes)
+        type: choice
+        default: '30'
+        options: ['5', '30', '60', '120', '240', '345']
+      dry_run:
+        description: Dry run (only check, never book)
+        type: boolean
+        default: true
+
+  # Optional: book the entries in targets.json automatically.
+  # Booking windows open at 7 p.m. IST the day before (13:30 UTC). GitHub may start cron jobs a few minutes late.
+  # schedule:
+  #   - cron: '25 13 * * *'
+
+concurrency:
+  group: booking
+  cancel-in-progress: false
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      TZ: Asia/Kolkata
+      HEADLESS: 'true'
+      SEC_USERNAME: ${{ secrets.SEC_USERNAME }}
+      SEC_PASSWORD: ${{ secrets.SEC_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Check secrets
+        run: |
+          if [ -z "$SEC_USERNAME" ] || [ -z "$SEC_PASSWORD" ]; then
+            echo "::error::Add SEC_USERNAME and SEC_PASSWORD under Settings > Secrets and variables > Actions"
+            exit 1
+          fi
+
+      - name: Write target from the form
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          IN_EVENT: ${{ inputs.event }}
+          IN_DATE: ${{ inputs.date }}
+          IN_TIME: ${{ inputs.time }}
+          IN_VENUE: ${{ inputs.venue }}
+          IN_PURPOSE: ${{ inputs.purpose }}
+        run: |
+          node -e '
+            const e = process.env;
+            const t = { event: e.IN_EVENT, date: e.IN_DATE, time: e.IN_TIME === "any" ? "" : e.IN_TIME,
+                        venue: (e.IN_VENUE || "").trim(), purpose: e.IN_PURPOSE || "Academic requirement" };
+            require("fs").writeFileSync("targets.json", JSON.stringify([t], null, 2));
+            console.log(t);
+          '
+
+      - name: Run bot
+        env:
+          MAX_RUNTIME_MINUTES: ${{ inputs.minutes || '120' }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: node src/index.js
+
+      - name: Upload logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: booking-logs-${{ github.run_number }}
+          path: logs/
+          retention-days: 7
