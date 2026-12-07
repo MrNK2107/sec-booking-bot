@@ -1,44 +1,79 @@
 # SEC Booking Bot
 
-A local automation tool that monitors the Saveetha learner event booking page and books a target event immediately when it becomes available. Built with Node.js and Playwright.
+Watches the Saveetha learner event booking page and books the events in `targets.json` as soon as they open. Built with Node.js and Playwright.
 
 ## Setup
 
-1. Copy `.env.example` to `.env` and configure your settings:
-   ```bash
-   cp .env.example .env
-   ```
-2. Edit the `targets.json` file in the root directory to define the list of events you want to book. For example:
-   ```json
-   [
-     {
-       "event": "Reep test",
-       "time": "10 a.m.",
-       "venue": "1851",
-       "purpose": "Academic requirement"
-     }
-   ]
-   ```
-   *Note: If you leave the `time` or `venue` field empty, the bot will book the event regardless of its start time or location.*
-
-## Usage
-
-Start the bot:
 ```bash
-node src/index.js
-```
-or 
-```bash
-npm start
+npm install
+cp .env.example .env
 ```
 
-### First Run (Manual Login)
-On the very first run, the bot will open a non-headless browser window. You must manually log in. Once you navigate to the booking page, the bot will detect it, save your session (in `storage/session.json`), and begin the automated scanning process. Subsequent runs will use the saved session.
+### Credentials (pick one)
 
-### Stop the Bot
-Press `Ctrl+C` in your terminal to stop the bot at any time.
+1. **Manual login (default, nothing stored in plain text).** Run `npm run login`. A browser opens; sign in normally. The session cookie is saved to `storage/session.json` (git-ignored) and reused by every later run, including headless ones. Run it again when the session expires.
+2. **Username and password in `.env`.** Set `SEC_USERNAME` and `SEC_PASSWORD` in `.env` (git-ignored). The bot then signs in by itself whenever the session is missing or expires, so unattended service runs keep working.
 
-## Safety Warning
-- Do **not** bypass login, CAPTCHA or access controls.
-- Do **not** decrease the `CHECK_INTERVAL_MS` too low to avoid hammering the server.
-- The bot logs are saved in the `logs/` directory. Check `logs/bot.log` or error screenshots if something goes wrong.
+Never commit `.env` or `storage/session.json`.
+
+### Targets
+
+```json
+[
+  { "event": "Module Assessment", "date": "today", "time": "3 p.m.", "venue": "", "purpose": "QA II" }
+]
+```
+
+`event` is matched against the card title (see `src/catalog.js` for the known types). `date` is `today`, `tomorrow`, `Dec 7, 2026` or `2026-12-07`; leave it empty for any date. `time` must equal the card start time (e.g. `3 p.m.`). Leave `time` or `venue` empty to accept any.
+
+## Web dashboard
+
+```bash
+npm run server        # http://localhost:3000
+```
+
+- **Portal login**: enter your register number and password. Stored encrypted (AES-256-GCM) in `storage/credentials.json`.
+- **What to book**: pick the event type, date (today/tomorrow), start time and venue from lists. *Load today's events from portal* pulls the live list with status and capacity, so you can click **Add** on a slot.
+- **Run**: *Dry run* reports whether targets are open without booking; *Start booking* keeps trying until booked or the time limit.
+
+Without `ADMIN_PASSWORD` the dashboard only listens on localhost. Set `ADMIN_PASSWORD` to expose it (HTTP Basic auth, any username).
+
+Event types and usual times live in `src/catalog.js` (`EVENT_TYPES`, `TIME_SLOTS`, `VENUES`).
+
+## Deploy to Render
+
+`render.yaml` defines one Docker web service (plan `1c-2g`, Singapore, health check `/healthz`).
+
+1. Push this repo to a GitHub repo you own.
+2. Open `https://dashboard.render.com/blueprint/new?repo=<your repo URL>` and click Apply.
+3. When prompted, set `ADMIN_PASSWORD` (dashboard password) and optionally `SEC_USERNAME` / `SEC_PASSWORD`.
+4. Open the service URL, sign in with any username + `ADMIN_PASSWORD`.
+
+Render's disk is wiped on every deploy/restart: credentials typed into the dashboard and edited targets are lost then. Put the portal login in the `SEC_USERNAME`/`SEC_PASSWORD` env vars to survive restarts, and commit long-lived targets to `targets.json`. Set `AUTO_RUN=true` to start booking automatically on boot.
+
+## Command line
+
+| Command | What it does |
+|---|---|
+| `npm run login` | Visible browser, sign in, save session |
+| `npm run dry-run` | Check whether targets are open, never submits |
+| `npm run server` | Web dashboard |
+| `npm start` | Watch and book (`HEADLESS=true` in `.env` to hide the browser) |
+
+Settings in `.env`: `CHECK_INTERVAL_MS` (min 3000), `MAX_RUNTIME_MINUTES`, `HEADLESS`, `DRY_RUN`.
+
+Exit codes: `0` all targets booked, `2` some target not booked (timeout/failed/unknown), `1` fatal error.
+
+## Run as a Windows service
+
+```powershell
+pwsh scripts/install-service.ps1 -At 07:00 -RunNow   # daily at 07:00 + at logon, headless
+Get-ScheduledTaskInfo -TaskName "SEC Booking Bot"      # status / last result
+pwsh scripts/uninstall-service.ps1                     # remove
+```
+
+The task runs as your user while you are logged in, keeps watching for up to `SERVICE_MAX_RUNTIME_MINUTES` (default 600) and restarts up to 3 times on failure. Output goes to `logs/service.log`, details and screenshots to `logs/`.
+
+## Safety
+- Do not bypass login, CAPTCHA or access controls.
+- Keep `CHECK_INTERVAL_MS` reasonable to avoid hammering the server.

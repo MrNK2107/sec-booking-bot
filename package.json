@@ -1,11 +1,13 @@
 {
   "name": "sec-booking-bot",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Monitors the Saveetha event booking page and books target slots when they open",
+  "main": "src/server.js",
   "scripts": {
     "start": "node src/index.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "login": "node src/index.js --login",
+    "dry-run": "node src/index.js --dry-run",
+    "server": "node src/server.js"
   },
   "keywords": [],
   "author": "",
@@ -13,6 +15,7 @@
   "type": "commonjs",
   "dependencies": {
     "dotenv": "^17.4.2",
+    "express": "^4.22.3",
     "playwright": "^1.60.0"
   }
 }

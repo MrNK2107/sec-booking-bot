@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEC Booking Bot</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --muted:#5f6b7a; --line:#dde2e8; --accent:#1f6feb; --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); background:var(--card); display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:18px; margin:0; }
+  #pill { font-size:12px; padding:3px 10px; border-radius:99px; background:#eef1f4; color:var(--muted); }
+  #pill.running { background:#ddf4ff; color:var(--accent); }
+  main { max-width:1100px; margin:0 auto; padding:20px 24px 60px; display:grid; gap:18px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px; }
+  h2 { font-size:15px; margin:0 0 12px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
+  input, select { font:inherit; padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); min-width:0; }
+  button { font:inherit; padding:7px 14px; border-radius:6px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--bad); }
+  button:disabled { opacity:.5; cursor:default; }
+  .hint { font-size:13px; color:var(--muted); margin:8px 0 0; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .target { display:grid; grid-template-columns: 2.2fr 1.2fr 1fr .9fr 1.4fr auto; gap:8px; align-items:end; padding:8px 0; border-bottom:1px dashed var(--line); }
+  .st-open, .st-waitlist-open { color:var(--ok); font-weight:600; }
+  .st-full, .st-booking-closed { color:var(--bad); }
+  .st-opening-soon { color:var(--warn); }
+  #logs { background:#0d1117; color:#c9d1d9; font:12px/1.5 ui-monospace, Consolas, monospace; padding:12px; border-radius:8px; height:300px; overflow:auto; white-space:pre-wrap; }
+  #live-wrap { max-height:320px; overflow:auto; margin-top:10px; }
+  .msg { font-size:13px; margin-left:6px; }
+  .msg.err { color:var(--bad); } .msg.ok { color:var(--ok); }
+  @media (max-width: 760px) { .target { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header><h1>SEC Booking Bot</h1><span id="pill">idle</span></header>
+<main>
+
+<section>
+  <h2>1. Portal login</h2>
+  <div class="row">
+    <label>Register number / username<input id="user" autocomplete="username"></label>
+    <label>Password<input id="pass" type="password" autocomplete="current-password"></label>
+    <button class="primary" id="save-creds">Save</button>
+    <button class="danger" id="clear-creds">Forget</button>
+    <span id="creds-msg" class="msg"></span>
+  </div>
+  <p class="hint">Stored encrypted on the server and only used to sign in to learner.saveetha.in. The password is never shown again.</p>
+</section>
+
+<section>
+  <h2>2. What to book</h2>
+  <div class="row" style="margin-bottom:6px">
+    <button id="load-live">Load today's events from portal</button>
+    <span id="live-msg" class="msg"></span>
+  </div>
+  <div id="live-wrap" hidden><table id="live"></table></div>
+  <div id="targets"></div>
+  <div class="row" style="margin-top:12px">
+    <button id="add">+ Add target</button>
+    <button class="primary" id="save-targets">Save targets</button>
+    <span id="targets-msg" class="msg"></span>
+  </div>
+</section>
+
+<section>
+  <h2>3. Run</h2>
+  <div class="row">
+    <label>Keep trying for (minutes)<input id="minutes" type="number" min="1" max="720" value="60" style="width:110px"></label>
+    <button id="dry">Dry run (no booking)</button>
+    <button class="primary" id="start">Start booking</button>
+    <button class="danger" id="stop">Stop</button>
+  </div>
+  <div id="results" class="hint"></div>
+  <h2 style="margin-top:16px">Log</h2>
+  <div id="logs"></div>
+</section>
+
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let catalog = { eventTypes: {}, timeSlots: {}, venues: [] };
+let live = [];
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || res.statusText);
+  return body;
+}
+function flash(el, text, ok) { el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); }
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label ?? v)}</option>`;
+const uniq = (a) => [...new Set(a.filter(Boolean))];
+
+function eventNames() { return uniq([...Object.values(catalog.eventTypes), ...live.map((e) => e.event)]); }
+function timesFor(event) {
+  const fromLive = live.filter((e) => e.event === event).map((e) => e.start);
+  return uniq([...(catalog.timeSlots[event] || []), ...fromLive]);
+}
+function venuesFor(event) { return uniq([...catalog.venues, ...live.filter((e) => e.event === event).map((e) => e.venue)]); }
+
+function targetRow(t = {}) {
+  const div = document.createElement('div');
+  div.className = 'target';
+  const events = eventNames();
+  if (t.event && !events.includes(t.event)) events.push(t.event);
+  div.innerHTML = `
+    <label>Event<select data-k="event">${opt('', '— choose —', t.event || '')}${events.map((e) => opt(e, e, t.event)).join('')}</select></label>
+    <label>Date<select data-k="date">${opt('today', 'Today', t.date || 'today')}${opt('tomorrow', 'Tomorrow', t.date)}${opt('', 'Any date', t.date)}</select></label>
+    <label>Start time<select data-k="time"></select></label>
+    <label>Venue<select data-k="venue"></select></label>
+    <label>Purpose<input data-k="purpose" value="${esc(t.purpose || 'Academic requirement')}"></label>
+    <button class="danger" title="Remove">✕</button>`;
+  const ev = div.querySelector('[data-k=event]');
+  const fill = () => {
+    const times = timesFor(ev.value); if (t.time && !times.includes(t.time)) times.push(t.time);
+    div.querySelector('[data-k=time]').innerHTML = opt('', 'Any time', t.time || '') + times.map((x) => opt(x, x, t.time)).join('');
+    const venues = venuesFor(ev.value); if (t.venue && !venues.includes(t.venue)) venues.push(t.venue);
+    div.querySelector('[data-k=venue]').innerHTML = opt('', 'Any venue', t.venue || '') + venues.map((x) => opt(x, x, t.venue)).join('');
+  };
+  ev.addEventListener('change', () => { t.time = ''; t.venue = ''; fill(); });
+  fill();
+  div.querySelector('button').onclick = () => div.remove();
+  return div;
+}
+function readTargets() {
+  return [...document.querySelectorAll('.target')].map((row) => {
+    const t = {}; row.querySelectorAll('[data-k]').forEach((el) => { t[el.dataset.k] = el.value; }); return t;
+  });
+}
+function renderTargets(list) { const box = $('targets'); box.innerHTML = ''; (list.length ? list : [{}]).forEach((t) => box.appendChild(targetRow(t))); }
+
+function renderLive() {
+  const today = new Date().toDateString();
+  const rows = live.filter((e) => new Date(e.date).toDateString() === today && e.status !== 'Booking Closed');
+  $('live').innerHTML = '<tr><th>Event</th><th>Time</th><th>Venue</th><th>Status</th><th>Capacity</th><th></th></tr>' +
+    rows.map((e, i) => `<tr><td>${esc(e.event)}</td><td>${esc(e.start)} – ${esc(e.end)}</td><td>${esc(e.venue)}</td>
+      <td class="st-${esc(e.status.toLowerCase().replace(/\s+/g, '-'))}">${esc(e.status)}</td><td>${esc(e.capacity)}</td>
+      <td><button data-i="${live.indexOf(e)}">Add</button></td></tr>`).join('');
+  $('live').querySelectorAll('button').forEach((b) => b.onclick = () => {
+    const e = live[b.dataset.i];
+    $('targets').appendChild(targetRow({ event: e.event, date: 'today', time: e.start, venue: e.venue }));
+    flash($('targets-msg'), 'Added. Remember to save.', true);
+  });
+  $('live-wrap').hidden = false;
+}
+
+async function refreshCreds() {
+  const c = await api('/api/credentials');
+  if (c.saved) { $('user').value = c.username; $('pass').placeholder = '•••••••• (saved)'; flash($('creds-msg'), `Saved for ${c.username}${c.source === 'env' ? ' (from server env)' : ''}`, true); }
+  else { $('pass').placeholder = ''; flash($('creds-msg'), 'No credentials saved', false); }
+}
+
+async function poll() {
+  try {
+    const s = await api('/api/status');
+    $('pill').textContent = s.running ? (s.dryRun ? 'dry run…' : 'booking…') : 'idle';
+    $('pill').className = s.running ? 'running' : '';
+    $('start').disabled = $('dry').disabled = s.running; $('stop').disabled = !s.running;
+    $('results').innerHTML = (s.results || []).map((r) => `${esc(r.target ? `${r.target.event} ${r.target.time || ''}` : 'Run')}: <b>${esc(r.outcome)}</b>`).join('<br>');
+    const box = $('logs'); const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+    box.textContent = s.logs.join('\n'); if (atEnd) box.scrollTop = box.scrollHeight;
+  } catch (_) {}
+}
+
+$('save-creds').onclick = async () => {
+  try { await api('/api/credentials', { method: 'PUT', body: JSON.stringify({ username: $('user').value, password: $('pass').value }) }); $('pass').value = ''; await refreshCreds(); }
+  catch (e) { flash($('creds-msg'), e.message, false); }
+};
+$('clear-creds').onclick = async () => { await api('/api/credentials', { method: 'DELETE' }); $('user').value = ''; await refreshCreds(); };
+$('add').onclick = () => $('targets').appendChild(targetRow({}));
+$('save-targets').onclick = async () => {
+  try { const saved = await api('/api/targets', { method: 'PUT', body: JSON.stringify(readTargets()) }); renderTargets(saved); flash($('targets-msg'), `Saved ${saved.length} target(s)`, true); }
+  catch (e) { flash($('targets-msg'), e.message, false); }
+};
+$('load-live').onclick = async () => {
+  flash($('live-msg'), 'Signing in and reading the portal (can take ~30 s)…', true); $('load-live').disabled = true;
+  try { const current = readTargets(); live = await api('/api/live-events'); renderTargets(current); renderLive(); flash($('live-msg'), `${live.length} events loaded`, true); }
+  catch (e) { flash($('live-msg'), e.message, false); }
+  finally { $('load-live').disabled = false; }
+};
+const run = (dryRun) => async () => {
+  try {
+    await api('/api/targets', { method: 'PUT', body: JSON.stringify(readTargets()) });
+    await api('/api/run', { method: 'POST', body: JSON.stringify({ dryRun, maxRuntimeMinutes: Number($('minutes').value) }) });
+    poll();
+  } catch (e) { flash($('targets-msg'), e.message, false); }
+};
+$('dry').onclick = run(true);
+$('start').onclick = run(false);
+$('stop').onclick = () => api('/api/stop', { method: 'POST' });
+
+(async () => {
+  catalog = await api('/api/catalog');
+  renderTargets(await api('/api/targets'));
+  await refreshCreds();
+  poll(); setInterval(poll, 3000);
+})();
+</script>
+</body>
+</html>

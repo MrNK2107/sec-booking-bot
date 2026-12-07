@@ -1,12 +1,7 @@
 [
   {
     "event": "Module/LeetCode/SA",
-    "time": "9 a.m.",
-    "purpose": "Academic requirement"
-  },
-  {
-    "event": "Module/LeetCode/SA",
-    "time": "10 a.m.",
-    "purpose": "Academic requirement"
+    "time": "3 p.m.",
+    "purpose": "QA II"
   }
 ]

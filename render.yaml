@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: sec-booking-bot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: 1c-2g          # headless Chromium needs ~1 GB; 512 MB plans OOM
+    region: singapore    # closest Render region to Chennai
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: ADMIN_PASSWORD   # password for the dashboard itself (any username)
+        sync: false
+      - key: SEC_USERNAME     # optional: portal login (can also be entered in the dashboard)
+        sync: false
+      - key: SEC_PASSWORD
+        sync: false
+      - key: SECRET_KEY       # encrypts credentials saved from the dashboard
+        generateValue: true
+      - key: CHECK_INTERVAL_MS
+        value: "10000"
+      - key: MAX_RUNTIME_MINUTES
+        value: "600"
+      - key: AUTO_RUN         # start booking saved targets whenever the service boots
+        value: "false"

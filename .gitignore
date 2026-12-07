@@ -3,3 +3,5 @@ node_modules/
 storage/session.json
 logs/
 !logs/.gitkeep
+storage/credentials.json
+storage/secret.key

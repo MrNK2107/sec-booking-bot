@@ -1,30 +1,32 @@
-const { runBookingBot } = require('./bookingBot');
+// CLI: `node src/index.js [--login] [--dry-run]`
 const config = require('./config');
 const logger = require('./logger');
+const runner = require('./runner');
+const { ensureSession } = require('./bookingBot');
 
-logger.log(`Starting SEC Booking Bot with ${config.targets.length} target(s) in parallel...`);
+const loginOnly = process.argv.includes('--login');
 
-if (config.targets.length === 0) {
-  logger.error('No targets found in targets.json. Please add at least one target and restart.');
-  process.exit(1);
+async function main() {
+  if (loginOnly) {
+    // Manual login needs a visible window.
+    const cfg = runner.buildConfig({ headless: false });
+    await runner.withBrowser(cfg, (browser) => ensureSession(browser, cfg));
+    logger.log('Login complete. You can now run the bot headless.');
+    return 0;
+  }
+  if (config.targetsError) logger.error(config.targetsError);
+  if (config.targets.length === 0) {
+    logger.error('No targets found in targets.json. Add at least one target and restart.');
+    return 1;
+  }
+  const results = await runner.run(config.targets, { dryRun: config.dryRun });
+  return results.every((r) => ['booked', 'dry-run'].includes(r.outcome)) ? 0 : 2;
 }
 
-// Launch one browser instance per target, all simultaneously.
-const instancePromises = config.targets.map((target, index) => {
-  const label = `[Target ${index + 1}${target.time ? ` | ${target.time}` : ''}]`;
-  logger.log(`Spawning instance ${label} for event: "${target.event}"`);
-  return runBookingBot(config, target, label);
-});
+const stop = () => { logger.log('Stopping (signal received).'); runner.stop(); setTimeout(() => process.exit(130), 5000); };
+process.on('SIGINT', stop);
+process.on('SIGTERM', stop);
 
-Promise.allSettled(instancePromises).then(results => {
-  logger.log('=== ALL INSTANCES FINISHED ===');
-  results.forEach((result, index) => {
-    const target = config.targets[index];
-    const label = `[Target ${index + 1}${target.time ? ` | ${target.time}` : ''}]`;
-    if (result.status === 'fulfilled') {
-      logger.log(`${label} Completed successfully.`);
-    } else {
-      logger.error(`${label} Crashed with error: ${result.reason}`);
-    }
-  });
-});
+main()
+  .then((code) => process.exit(code))
+  .catch((e) => { logger.error('Fatal error:', e); process.exit(1); });
