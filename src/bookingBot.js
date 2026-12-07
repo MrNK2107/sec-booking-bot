@@ -87,140 +87,259 @@ async function ensureSession(browser, config) {
   }
 }
 
-/** Reads "Dec 7, 2026 · 3 p.m. - 4:29 p.m." from a card -> { date, start } (either may be null). */
-async function cardWhen(card) {
-  const timeDiv = card.locator('.text-muted.small').filter({ hasText: '·' }).first();
-  if ((await timeDiv.count()) === 0) return { date: null, start: null };
-  const parts = (await timeDiv.innerText()).split('·');
-  if (parts.length < 2) return { date: null, start: null };
-  const d = new Date(parts[0].trim());
-  return {
-    date: isNaN(d) ? null : d.toDateString(),
-    start: parts[1].split(/[-–]/)[0].trim().toLowerCase(),
-  };
+const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+
+/** Parses Django-style "Dec 7, 2026" + optional ", 7 p.m." / "9:45 a.m." / "noon" / "midnight" as IST. */
+function parsePortalDate(text) {
+  const m = String(text || '').match(/([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),\s*(\d{4})(?:,\s*(noon|midnight|(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?))?/i);
+  if (!m) return null;
+  const month = MONTHS[m[1].toLowerCase()];
+  if (month === undefined) return null;
+  let h = 0, min = 0;
+  if (m[4]) {
+    const w = m[4].toLowerCase();
+    if (w === 'noon') h = 12;
+    else if (w !== 'midnight') {
+      h = Number(m[5]) % 12 + (m[7].toLowerCase() === 'p' ? 12 : 0);
+      min = Number(m[6] || 0);
+    }
+  }
+  // Portal times are IST (UTC+5:30), independent of the machine's timezone.
+  return new Date(Date.UTC(Number(m[3]), month, Number(m[2]), h, min) - 330 * 60 * 1000);
 }
 
-/** "today" | "tomorrow" | "Dec 7, 2026" | "2026-12-07" -> Date#toDateString(), or null. */
+/** Calendar day key in IST, e.g. "2026-12-07". */
+function istDay(date) {
+  return new Date(date.getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/** "today" | "tomorrow" | "2026-12-08" | "08-12-2026" | "Dec 8, 2026" -> IST day key, or null for any. */
 function wantedDate(value) {
   if (!value) return null;
   const v = value.trim().toLowerCase();
-  const d = new Date();
-  if (v === 'today') return d.toDateString();
-  if (v === 'tomorrow') { d.setDate(d.getDate() + 1); return d.toDateString(); }
-  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + 'T00:00:00') : new Date(value);
-  if (isNaN(parsed)) throw new Error(`Unrecognised date "${value}" (use today, tomorrow, Dec 7, 2026 or 2026-12-07)`);
-  return parsed.toDateString();
+  if (!v || v === 'any') return null;
+  if (v === 'today') return istDay(new Date());
+  if (v === 'tomorrow') return istDay(new Date(Date.now() + 86400000));
+  let m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = v.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/); // DD-MM-YYYY (Indian order)
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  const d = parsePortalDate(value);
+  if (d) return istDay(d);
+  throw new Error(`Unrecognised date "${value}" (use 2026-12-08, 08-12-2026, Dec 8, 2026, today or tomorrow)`);
 }
 
-async function cardMatches(card, target) {
-  const text = (await card.innerText()).toLowerCase();
-  // Match the event name against the card title, not the whole card (badges say "Open", etc.).
-  const titleEl = card.locator('h5').first();
-  const title = (await titleEl.count()) > 0 ? (await titleEl.innerText()).toLowerCase() : text;
-  if (!title.includes(target.event.toLowerCase().trim())) return false;
-
-  const when = await cardWhen(card);
-  const date = wantedDate(target.date);
-  if (date && when.date !== date) return false;
-
-  if (target.time) {
-    const want = target.time.toLowerCase().trim();
-    const start = when.start;
-    // Strict: if the start time can be parsed it must be equal; otherwise require it in the text.
-    if (start !== null ? start !== want : !text.includes(want)) return false;
-  }
-
-  if (target.venue) {
-    const want = target.venue.toLowerCase().trim();
-    const venueDiv = card.locator('.text-muted.small').filter({ hasText: 'Venue:' }).first();
-    const venueText = (await venueDiv.count()) > 0 ? (await venueDiv.innerText()).toLowerCase() : text;
-    if (!venueText.includes(want)) return false;
-  }
-  return true;
+/** Reads every card in one pass. */
+async function scanCards(page) {
+  return page.locator(CARD_SELECTOR).evaluateAll((cards) => cards.map((c, index) => {
+    const smalls = [...c.querySelectorAll('.text-muted.small')].map((e) => e.innerText.trim());
+    const when = smalls.find((t) => t.includes('·')) || '';
+    const [date = '', range = ''] = when.split('·').map((x) => x.trim());
+    const text = c.innerText;
+    const form = c.querySelector('form input[name="action"][value="book"]')?.form;
+    const sid = form?.querySelector('input[name="session_id"]')?.value
+      || (c.querySelector('[id^="book-now-disabled-"]')?.id || '').replace('book-now-disabled-', '')
+      || c.querySelector('input[name="session_id"]')?.value || '';
+    return {
+      index,
+      title: (c.querySelector('h5')?.innerText || '').trim(),
+      date,
+      start: range.split(/[-–]/)[0].trim(),
+      venue: (smalls.find((t) => t.startsWith('Venue:')) || '').replace('Venue:', '').trim(),
+      status: (c.querySelector('.text-end .badge')?.innerText || '').trim(),
+      window: (text.match(/Booking Window:\s*([^\n→]+)→/) || [])[1]?.trim() || '',
+      capacity: (text.match(/Capacity:\s*([\d/]+)/) || [])[1] || '',
+      sessionId: sid,
+      canBook: !!form,
+      actions: [...c.querySelectorAll('input[name="action"]')].map((i) => i.value),
+    };
+  }));
 }
 
-async function badgeOf(card) {
-  const badge = card.locator('.badge').first();
-  if ((await badge.count()) === 0) return '';
-  return (await badge.innerText({ timeout: 1000 }).catch(() => '')).trim().toLowerCase();
+function matchCards(cards, target) {
+  const day = wantedDate(target.date);
+  const ev = target.event.toLowerCase().trim();
+  const time = (target.time || '').toLowerCase().trim();
+  const venue = (target.venue || '').toLowerCase().trim();
+  return cards.filter((c) => {
+    if (!c.title.toLowerCase().includes(ev)) return false;
+    if (day) {
+      const d = parsePortalDate(c.date);
+      if (!d || istDay(d) !== day) return false;
+    }
+    if (time && c.start.toLowerCase() !== time) return false;
+    if (venue && !c.venue.toLowerCase().includes(venue)) return false;
+    return true;
+  });
 }
 
-async function findMatchingCards(page, target) {
-  const cards = page.locator(CARD_SELECTOR);
-  const count = await cards.count();
-  const matches = [];
-  for (let i = 0; i < count; i++) {
-    const card = cards.nth(i);
-    if (await cardMatches(card, target)) matches.push(card);
+const isOpen = (c) => /^(open|waitlist open)$/i.test(c.status);
+const isSoon = (c) => /opening soon/i.test(c.status);
+const isMine = (c) => /booked|registered|confirmed|waitlisted/i.test(c.status) || c.actions.includes('cancel');
+
+/** Extracts Django flash messages from an HTML response. */
+function flashMessages(html) {
+  const out = [];
+  const re = /<div[^>]*class="[^"]*\balert\b[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const t = m[1].replace(/<[^>]+>/g, ' ').replace(/&times;|×/g, '').replace(/\s+/g, ' ').trim();
+    if (t) out.push(t);
   }
-  return { count, matches };
+  return out.join(' | ');
+}
+
+/** Card status for one session id inside a raw HTML page. */
+function sessionStateInHtml(html, sessionId) {
+  const i = html.indexOf(`value="${sessionId}"`) >= 0 ? html.indexOf(`value="${sessionId}"`) : html.indexOf(`book-now-disabled-${sessionId}`);
+  if (i < 0) return '';
+  const start = html.lastIndexOf('card shadow-sm', i);
+  const chunk = html.slice(start, i + 600);
+  const badge = (chunk.match(/<span class="badge bg-[^"]*">\s*([^<]+?)\s*<\/span>/) || [])[1] || '';
+  const cancel = /name="action" value="cancel"/.test(chunk);
+  return cancel ? `${badge} (cancel available)` : badge;
 }
 
 /**
- * Runs a booking loop for a SINGLE target. Returns 'booked' | 'failed' | 'unknown' | 'timeout' | 'dry-run'.
+ * Sends the booking form for one session directly (same fields as the "Book Now" button).
+ * Returns { outcome: 'booked'|'full'|'not-open'|'error'|'unknown', message }.
+ */
+async function postBooking(page, config, sessionId, purpose) {
+  const cookies = await page.context().cookies(config.bookingUrl);
+  const csrf = cookies.find((c) => c.name === 'csrftoken')?.value
+    || (await page.locator('input[name="csrfmiddlewaretoken"]').first().getAttribute('value').catch(() => ''));
+  const origin = new URL(config.bookingUrl).origin;
+  const res = await page.request.post(config.bookingUrl, {
+    form: {
+      csrfmiddlewaretoken: csrf || '',
+      session_id: String(sessionId),
+      action: 'book',
+      next: new URL(config.bookingUrl).pathname,
+      purpose: purpose || 'Academic requirement',
+    },
+    headers: { Referer: config.bookingUrl, Origin: origin, 'X-CSRFToken': csrf || '' },
+    timeout: 30000,
+  });
+  const html = await res.text();
+  if (/\/login/i.test(res.url())) return { outcome: 'login', message: 'session expired' };
+  const message = flashMessages(html);
+  const state = sessionStateInHtml(html, sessionId);
+  const all = `${message} ${state}`.toLowerCase();
+  if (/booked|success|confirmed|registered|waitlisted|joined|cancel available/.test(all)) return { outcome: 'booked', message: message || state };
+  if (/not (yet )?open|opening soon|not started|has not opened|window/.test(all)) return { outcome: 'not-open', message: message || state };
+  if (/full|no seats|capacity/.test(all)) return { outcome: 'full', message: message || state };
+  if (res.status() >= 400) return { outcome: 'error', message: `HTTP ${res.status()} ${message}` };
+  return { outcome: 'unknown', message: message || state || `HTTP ${res.status()}` };
+}
+
+async function loadBookingPage(page, config, context, logger) {
+  await page.goto(config.bookingUrl, { waitUntil: 'domcontentloaded', timeout: 90000 });
+  if (isLoginPage(page)) {
+    logger.log('Session expired, logging in again...');
+    await login(page, config, logger);
+    await context.storageState({ path: config.sessionPath });
+    if (!page.url().startsWith(config.bookingUrl)) await page.goto(config.bookingUrl, { waitUntil: 'domcontentloaded' });
+  }
+  await page.waitForSelector(CARD_SELECTOR, { timeout: 60000 }).catch(() => {});
+}
+
+/**
+ * Runs a booking loop for a SINGLE target.
+ * Returns 'booked' | 'already-booked' | 'failed' | 'unknown' | 'timeout' | 'dry-run' | 'stopped'.
  */
 async function runBookingBot(browser, config, target, label) {
   const logger = createLogger(label);
-  const desc = `"${target.event}"${target.time ? ` at "${target.time}"` : ''}${target.venue ? ` (Venue: ${target.venue})` : ''}`;
+  const desc = `"${target.event}"${target.date ? ` on ${target.date}` : ''}${target.time ? ` at ${target.time}` : ''}${target.venue ? ` (Venue: ${target.venue})` : ''}`;
   if (!target.event) {
     logger.error('Target has no "event" field; skipping.');
     return 'failed';
   }
+  try { wantedDate(target.date); } catch (e) { logger.error(e.message); return 'failed'; }
 
   const context = await browser.newContext({ storageState: config.sessionPath });
   const page = await context.newPage();
   page.setDefaultTimeout(90000);
-  try {
-    logger.log(`Monitoring ${desc}${config.dryRun ? ' [DRY RUN - will not submit]' : ''}`);
-    const startTime = Date.now();
-    const maxRuntimeMs = config.maxRuntimeMinutes * 60 * 1000;
-    let attempt = 0;
+  const deadline = Date.now() + config.maxRuntimeMinutes * 60 * 1000;
+  const live = () => !config.signal?.aborted && Date.now() < deadline;
+  const burstLeadMs = 3000;      // start firing this long before the window opens
+  const burstLengthMs = 120000;  // keep firing this long after
+  const burstGapMs = 1000;       // one request per second during the burst
 
-    while (!config.signal?.aborted && Date.now() - startTime < maxRuntimeMs) {
+  try {
+    logger.log(`Watching ${desc}${config.dryRun ? ' [DRY RUN - will not submit]' : ''}`);
+    let attempt = 0;
+    while (live()) {
       attempt++;
       try {
-        await page.goto(config.bookingUrl, { waitUntil: 'domcontentloaded', timeout: 90000 });
-        await page.waitForSelector(CARD_SELECTOR, { timeout: 60000 }).catch(() => {});
-        if (isLoginPage(page)) {
-          logger.log('Session expired, logging in again...');
-          await login(page, config, logger);
-          await context.storageState({ path: config.sessionPath });
-          continue;
+        await loadBookingPage(page, config, context, logger);
+        const cards = await scanCards(page);
+        const matches = matchCards(cards, target);
+        logger.log(`Check ${attempt}: ${cards.length} cards, ${matches.length} match: ${matches.map((c) => `${c.venue || '?'}=${c.status}`).join(', ') || 'none'}`);
+
+        if (matches.some(isMine)) {
+          logger.log(`Already booked: ${desc}.`);
+          return 'already-booked';
         }
 
-        const { count, matches } = await findMatchingCards(page, target);
-        const statuses = [];
-        for (const card of matches) statuses.push(await badgeOf(card));
-        logger.log(`Attempt ${attempt}: ${count} cards, ${matches.length} match; status: ${statuses.join(', ') || 'n/a'}`);
-
-        const idx = statuses.findIndex((s) => s === 'open' || s === 'waitlist open');
-        if (idx !== -1) {
-          const card = matches[idx];
+        const open = matches.filter(isOpen);
+        if (open.length) {
           if (config.dryRun) {
-            logger.log(`DRY RUN: ${desc} is ${statuses[idx].toUpperCase()} and would be booked now.`);
-            await screenshot(page, config, `dryrun-${target.event}-${target.time}`, logger);
+            logger.log(`DRY RUN: ${desc} is OPEN (${open.map((c) => `venue ${c.venue}, session ${c.sessionId}`).join('; ')}). Would book now.`);
             return 'dry-run';
           }
-
-          logger.log(`Event is ${statuses[idx].toUpperCase()}! Booking...`);
-          const purposeInput = card.locator('input[name="purpose"], textarea[name="purpose"]');
-          if ((await purposeInput.count()) > 0) {
-            await purposeInput.first().fill(target.purpose || 'Academic requirement');
+          for (const c of open) {
+            logger.log(`OPEN: booking venue ${c.venue} (session ${c.sessionId})...`);
+            const r = await postBooking(page, config, c.sessionId, target.purpose);
+            logger.log(`Result: ${r.outcome}${r.message ? ` - ${r.message}` : ''}`);
+            if (r.outcome === 'booked') return finish(page, config, target, desc, logger, 'booked');
           }
-          const submitBtn = card.locator('button[type="submit"]').first();
-          await Promise.all([
-            // Wait for the form POST to finish so the next reload doesn't abort it.
-            page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {}),
-            submitBtn.click(),
-          ]);
-          await page.waitForTimeout(2000);
-          return await verifyBooking(page, config, target, desc, logger);
+          continue; // re-check immediately
+        }
+
+        // Not open yet: wait for the booking window, then fire at the exact opening time.
+        const soon = matches.filter(isSoon).map((c) => ({ ...c, opensAt: parsePortalDate(c.window) })).filter((c) => c.opensAt);
+        if (soon.length) {
+          const opensAt = new Date(Math.min(...soon.map((c) => c.opensAt.getTime())));
+          const fireAt = opensAt.getTime() - burstLeadMs;
+          const wait = fireAt - Date.now();
+          if (config.dryRun) {
+            logger.log(`DRY RUN: ${desc} is OPENING SOON. Window opens ${opensAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST; would fire booking requests from ${burstLeadMs / 1000}s before, for ${soon.map((c) => `venue ${c.venue} (session ${c.sessionId})`).join(', ')}.`);
+            return 'dry-run';
+          }
+          if (wait > 0 && opensAt.getTime() > deadline) {
+            logger.log(`Booking opens ${opensAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST, after this run ends. Start the run closer to that time or allow more minutes.`);
+            return 'timeout';
+          }
+          if (wait > 60000) {
+            logger.log(`Booking opens ${opensAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST (in ${Math.round(wait / 60000)} min). Waiting; refreshing login every 5 min.`);
+            await sleep(Math.min(wait - 45000, 5 * 60000), config.signal);
+            continue;
+          }
+          // Warm up: fresh page + cookies right before the burst.
+          if (wait > 0) await sleep(wait, config.signal);
+          logger.log(`Window opening: sending booking requests for ${soon.map((c) => `venue ${c.venue} (session ${c.sessionId})`).join(', ')}`);
+          let i = 0;
+          const stopAt = opensAt.getTime() + burstLengthMs;
+          while (live() && Date.now() < stopAt && i < 1000) {
+            const c = soon[i % soon.length];
+            const t0 = Date.now();
+            let r;
+            try { r = await postBooking(page, config, c.sessionId, target.purpose); }
+            catch (e) { r = { outcome: 'error', message: e.message.split('\n')[0] }; }
+            logger.log(`Burst ${i + 1} venue ${c.venue}: ${r.outcome}${r.message ? ` - ${r.message.slice(0, 160)}` : ''}`);
+            if (r.outcome === 'booked') return finish(page, config, target, desc, logger, 'booked');
+            if (r.outcome === 'login') await loadBookingPage(page, config, context, logger);
+            if (r.outcome === 'full') soon.splice(i % soon.length, 1);
+            if (!soon.length) break;
+            if (r.outcome !== 'full') i++;
+            await sleep(Math.max(0, burstGapMs - (Date.now() - t0)), config.signal);
+          }
+          continue; // fall back to normal checks (cancellations etc.)
         }
       } catch (err) {
-        logger.error(`Error during attempt ${attempt}:`, err);
+        logger.error(`Error during check ${attempt}:`, err);
         await screenshot(page, config, `error-${target.time}`, logger);
       }
-
       await sleep(config.checkIntervalMs, config.signal);
     }
 
@@ -233,6 +352,18 @@ async function runBookingBot(browser, config, target, label) {
   } finally {
     await context.close().catch(() => {});
   }
+}
+
+/** Reloads, logs the card's final status and saves a screenshot. */
+async function finish(page, config, target, desc, logger, outcome) {
+  try {
+    await page.goto(config.bookingUrl, { waitUntil: 'domcontentloaded', timeout: 90000 });
+    const m = matchCards(await scanCards(page), target);
+    logger.log(`Card status now: ${m.map((c) => `${c.venue}=${c.status}`).join(', ') || 'n/a'}`);
+    await screenshot(page, config, `result-${target.event}-${target.time}`, logger);
+  } catch (_) { /* best effort */ }
+  logger.log(`SUCCESS: ${desc} booked.`);
+  return outcome;
 }
 
 function sleep(ms, signal) {
@@ -251,52 +382,13 @@ async function listEvents(browser, config) {
     await page.goto(config.bookingUrl, { waitUntil: 'domcontentloaded' });
     if (isLoginPage(page)) throw new Error('Session expired; save credentials or log in again.');
     await page.waitForSelector(CARD_SELECTOR, { timeout: 60000 });
-    return await page.locator(CARD_SELECTOR).evaluateAll((cards) => cards.map((c) => {
-      const q = (sel) => (c.querySelector(sel)?.innerText || '').trim();
-      const smalls = [...c.querySelectorAll('.text-muted.small')].map((e) => e.innerText.trim());
-      const when = smalls.find((t) => t.includes('·')) || '';
-      const [date, range = ''] = when.split('·').map((x) => x.trim());
-      const venue = (smalls.find((t) => t.startsWith('Venue:')) || '').replace('Venue:', '').trim();
-      const capacity = (c.innerText.match(/Capacity:\s*([\d/]+)/) || [])[1] || '';
-      return {
-        event: q('h5'), date, start: range.split(/[-–]/)[0].trim(), end: (range.split(/[-–]/)[1] || '').trim(),
-        venue, status: q('.text-end .badge'), capacity,
-      };
+    return (await scanCards(page)).map((c) => ({
+      event: c.title, date: c.date, start: c.start, venue: c.venue, status: c.status,
+      capacity: c.capacity, opens: c.window, sessionId: c.sessionId,
     }));
   } finally {
     await context.close();
   }
 }
 
-/** Checks flash messages and then the card's own badge to decide the outcome. */
-async function verifyBooking(page, config, target, desc, logger) {
-  const flash = (await page.locator('.alert, .messages li, .toast-body').allInnerTexts().catch(() => []))
-    .join(' | ').trim();
-  if (flash) logger.log(`Page message: ${flash}`);
-  const f = flash.toLowerCase();
-
-  // Re-read the card's status from a fresh page load.
-  let status = '';
-  try {
-    await page.goto(config.bookingUrl, { waitUntil: 'domcontentloaded', timeout: 90000 });
-        await page.waitForSelector(CARD_SELECTOR, { timeout: 60000 }).catch(() => {});
-    const { matches } = await findMatchingCards(page, target);
-    if (matches.length) status = await badgeOf(matches[0]);
-  } catch (_) { /* fall through */ }
-  logger.log(`Card status after submit: "${status || 'n/a'}"`);
-
-  await screenshot(page, config, `result-${target.event}-${target.time}`, logger);
-
-  if (/booked|success|confirmed|registered|waitlisted|joined/.test(f) || /booked|registered|confirmed|waitlisted/.test(status)) {
-    logger.log(`SUCCESS: ${desc} booked.`);
-    return 'booked';
-  }
-  if (/full|closed|error|not allowed|failed/.test(f)) {
-    logger.log(`FAILED: ${desc}: ${flash}`);
-    return 'failed';
-  }
-  logger.log('UNKNOWN: could not confirm the result. Check the screenshot and the portal.');
-  return 'unknown';
-}
-
-module.exports = { runBookingBot, ensureSession, listEvents };
+module.exports = { runBookingBot, ensureSession, listEvents, parsePortalDate, wantedDate, matchCards, flashMessages, sessionStateInHtml };

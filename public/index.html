@@ -56,7 +56,7 @@
 <section>
   <h2>2. What to book</h2>
   <div class="row" style="margin-bottom:6px">
-    <button id="load-live">Load today's events from portal</button>
+    <button id="load-live">Load events from portal</button>
     <span id="live-msg" class="msg"></span>
   </div>
   <div id="live-wrap" hidden><table id="live"></table></div>
@@ -71,7 +71,7 @@
 <section>
   <h2>3. Run</h2>
   <div class="row">
-    <label>Keep trying for (minutes)<input id="minutes" type="number" min="1" max="720" value="60" style="width:110px"></label>
+    <label>Run for up to (minutes)<input id="minutes" type="number" min="1" max="720" value="120" style="width:110px"></label>
     <button id="dry">Dry run (no booking)</button>
     <button class="primary" id="start">Start booking</button>
     <button class="danger" id="stop">Stop</button>
@@ -96,6 +96,14 @@ async function api(path, opts = {}) {
 function flash(el, text, ok) { el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); }
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
 const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label ?? v)}</option>`;
+// Accepts "today", "tomorrow", "2026-12-08" or "Dec 8, 2026"; returns YYYY-MM-DD for <input type=date>.
+function isoDate(v) {
+  const d = new Date();
+  if (!v || v === 'today') return d.toLocaleDateString('en-CA');
+  if (v === 'tomorrow') { d.setDate(d.getDate() + 1); return d.toLocaleDateString('en-CA'); }
+  if (/^d{4}-d{2}-d{2}$/.test(v)) return v;
+  const p = new Date(v); return isNaN(p) ? '' : p.toLocaleDateString('en-CA');
+}
 const uniq = (a) => [...new Set(a.filter(Boolean))];
 
 function eventNames() { return uniq([...Object.values(catalog.eventTypes), ...live.map((e) => e.event)]); }
@@ -112,7 +120,7 @@ function targetRow(t = {}) {
   if (t.event && !events.includes(t.event)) events.push(t.event);
   div.innerHTML = `
     <label>Event<select data-k="event">${opt('', '— choose —', t.event || '')}${events.map((e) => opt(e, e, t.event)).join('')}</select></label>
-    <label>Date<select data-k="date">${opt('today', 'Today', t.date || 'today')}${opt('tomorrow', 'Tomorrow', t.date)}${opt('', 'Any date', t.date)}</select></label>
+    <label>Date<input type="date" data-k="date" value="${esc(isoDate(t.date))}"></label>
     <label>Start time<select data-k="time"></select></label>
     <label>Venue<select data-k="venue"></select></label>
     <label>Purpose<input data-k="purpose" value="${esc(t.purpose || 'Academic requirement')}"></label>
@@ -137,15 +145,14 @@ function readTargets() {
 function renderTargets(list) { const box = $('targets'); box.innerHTML = ''; (list.length ? list : [{}]).forEach((t) => box.appendChild(targetRow(t))); }
 
 function renderLive() {
-  const today = new Date().toDateString();
-  const rows = live.filter((e) => new Date(e.date).toDateString() === today && e.status !== 'Booking Closed');
-  $('live').innerHTML = '<tr><th>Event</th><th>Time</th><th>Venue</th><th>Status</th><th>Capacity</th><th></th></tr>' +
-    rows.map((e, i) => `<tr><td>${esc(e.event)}</td><td>${esc(e.start)} – ${esc(e.end)}</td><td>${esc(e.venue)}</td>
-      <td class="st-${esc(e.status.toLowerCase().replace(/\s+/g, '-'))}">${esc(e.status)}</td><td>${esc(e.capacity)}</td>
+  const rows = live.filter((e) => e.status !== 'Booking Closed');
+  $('live').innerHTML = '<tr><th>Event</th><th>Date</th><th>Time</th><th>Venue</th><th>Status</th><th>Capacity</th><th>Booking opens</th><th></th></tr>' +
+    rows.map((e, i) => `<tr><td>${esc(e.event)}</td><td>${esc(e.date)}</td><td>${esc(e.start)}</td><td>${esc(e.venue)}</td>
+      <td class="st-${esc(e.status.toLowerCase().replace(/\s+/g, '-'))}">${esc(e.status)}</td><td>${esc(e.capacity)}</td><td>${esc(e.opens)}</td>
       <td><button data-i="${live.indexOf(e)}">Add</button></td></tr>`).join('');
   $('live').querySelectorAll('button').forEach((b) => b.onclick = () => {
     const e = live[b.dataset.i];
-    $('targets').appendChild(targetRow({ event: e.event, date: 'today', time: e.start, venue: e.venue }));
+    $('targets').appendChild(targetRow({ event: e.event, date: isoDate(e.date), time: e.start, venue: e.venue }));
     flash($('targets-msg'), 'Added. Remember to save.', true);
   });
   $('live-wrap').hidden = false;

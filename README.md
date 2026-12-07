@@ -26,6 +26,16 @@ Never commit `.env` or `storage/session.json`.
 
 `event` is matched against the card title (see `src/catalog.js` for the known types). `date` is `today`, `tomorrow`, `Dec 7, 2026` or `2026-12-07`; leave it empty for any date. `time` must equal the card start time (e.g. `3 p.m.`). Leave `time` or `venue` empty to accept any.
 
+## How fast booking works
+
+Before a slot opens, its card says **Opening Soon** and shows the booking window (e.g. `Dec 7, 2026, 7 p.m. →`) and the slot's session id. The bot:
+
+1. Reads the opening time and waits (re-logging in every 5 min so the session is fresh).
+2. From 3 s before opening it sends the same form the **Book Now** button sends (`session_id`, `action=book`, `purpose`) about once per second, without reloading the 170-card page, for up to 2 minutes or until booked. If one venue is full it moves to the next matching venue.
+3. Afterwards it keeps checking every `CHECK_INTERVAL_MS` for cancellations until the run time ends.
+
+So start a run any time **before** the window opens (up to ~5¾ h ahead on GitHub Actions): a late start only shortens the wait.
+
 ## Web dashboard
 
 ```bash
@@ -45,7 +55,7 @@ Event types and usual times live in `src/catalog.js` (`EVENT_TYPES`, `TIME_SLOTS
 `.github/workflows/book.yml` runs the bot on GitHub's servers, free within the 2,000 Actions minutes/month of a private repo.
 
 1. Add your portal login as repo secrets: **Settings → Secrets and variables → Actions → New repository secret**: `SEC_USERNAME` and `SEC_PASSWORD`.
-2. **Actions → Book a slot → Run workflow**, pick event, date, start time from the dropdowns, then Run. Leave *Dry run* ticked to only check.
+2. **Actions → Book a slot → Run workflow**: pick the event and start time from the dropdowns, type the date (`2026-12-08`, `08-12-2026`, `today` or `tomorrow`), choose how long to run, then Run. Leave *Dry run* ticked to only check. Start it well before the booking window opens; GitHub can take a few minutes to start a job.
 3. Open the run to see the log; screenshots are under *Artifacts*.
 
 To book `targets.json` automatically every evening when booking windows open (7 p.m. IST), uncomment the `schedule` block.

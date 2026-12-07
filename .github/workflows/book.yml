@@ -15,9 +15,10 @@ on:
           - Hogwarts Legacy Gameplay Experience
           - X-Plane 12 Flight Simulation Experience
       date:
-        description: Date
-        type: choice
-        options: [today, tomorrow]
+        description: Event date (2026-12-08, 08-12-2026, today or tomorrow)
+        type: string
+        default: tomorrow
+        required: true
       time:
         description: Start time
         type: choice
@@ -45,10 +46,10 @@ on:
         type: string
         default: Academic requirement
       minutes:
-        description: Keep trying for (minutes)
+        description: Run for up to (minutes). Start the run early; the bot waits for the booking window and fires the moment it opens.
         type: choice
-        default: '30'
-        options: ['5', '30', '60', '120', '240', '345']
+        default: '120'
+        options: ['10', '30', '60', '120', '180', '240', '300', '345']
       dry_run:
         description: Dry run (only check, never book)
         type: boolean
