@@ -4,18 +4,51 @@ on:
   workflow_dispatch:
     inputs:
       event:
-        description: Event title (e.g. Module Assessment)
+        description: Event
+        type: choice
+        default: Module Assessment
+        options:
+          - Module Assessment
+          - CIA-II EXAM
+          - VIVA
+          - SCOFT First-Year UG Learners Individual Photographs
+          - Assetto Corsa Car Gameplay Experience
+          - Hogwarts Legacy Gameplay Experience
+          - X-Plane 12 Flight Simulation Experience
+          - Other (type below)
+      event_other:
+        description: Event title, only if you chose Other
         type: string
-        required: true
+        required: false
       date:
         description: Event date (2026-12-08, 08-12-2026, today or tomorrow)
         type: string
         default: tomorrow
         required: true
       time:
-        description: Start time exactly as on the card (e.g. 8 a.m., 9:45 a.m.), or any
+        description: Start time
+        type: choice
+        default: 8 a.m.
+        options:
+          - 8 a.m.
+          - 9 a.m.
+          - 9:45 a.m.
+          - 10:15 a.m.
+          - 10:30 a.m.
+          - 10:45 a.m.
+          - 1:15 p.m.
+          - 1:45 p.m.
+          - 2 p.m.
+          - 2:15 p.m.
+          - 3 p.m.
+          - 3:30 p.m.
+          - 3:45 p.m.
+          - any
+          - Other (type below)
+      time_other:
+        description: Start time exactly as on the card, only if you chose Other
         type: string
-        default: any
+        required: false
       venue:
         description: Venue (blank = any)
         type: string
@@ -84,6 +117,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           IN_EVENT: ${{ inputs.event }}
+          IN_EVENT_OTHER: ${{ inputs.event_other }}
+          IN_TIME_OTHER: ${{ inputs.time_other }}
           IN_DATE: ${{ inputs.date }}
           IN_TIME: ${{ inputs.time }}
           IN_VENUE: ${{ inputs.venue }}
@@ -91,7 +126,9 @@ jobs:
         run: |
           node -e '
             const e = process.env;
-            const t = { event: e.IN_EVENT, date: e.IN_DATE, time: e.IN_TIME === "any" ? "" : e.IN_TIME,
+            const ev = e.IN_EVENT.startsWith("Other") ? e.IN_EVENT_OTHER : e.IN_EVENT;
+            const tm = e.IN_TIME.startsWith("Other") ? e.IN_TIME_OTHER : e.IN_TIME;
+            const t = { event: ev, date: e.IN_DATE, time: tm === "any" ? "" : tm,
                         venue: (e.IN_VENUE || "").trim(), purpose: e.IN_PURPOSE || "Academic requirement" };
             require("fs").writeFileSync("targets.json", JSON.stringify([t], null, 2));
             console.log(t);
