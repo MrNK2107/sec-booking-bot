@@ -3,6 +3,7 @@ const config = require('./config');
 const logger = require('./logger');
 const runner = require('./runner');
 const { ensureSession } = require('./bookingBot');
+const { pending } = require('./pending');
 
 const loginOnly = process.argv.includes('--login');
 
@@ -19,8 +20,13 @@ async function main() {
     logger.error('No targets found in targets.json. Add at least one target and restart.');
     return 1;
   }
-  const results = await runner.run(config.targets, { dryRun: config.dryRun });
-  return results.every((r) => ['booked', 'dry-run'].includes(r.outcome)) ? 0 : 2;
+  const targets = pending(config.targets);
+  if (targets.length === 0) {
+    logger.log('Every target is dated in the past; nothing to do.');
+    return 0;
+  }
+  const results = await runner.run(targets, { dryRun: config.dryRun });
+  return results.every((r) => ['booked', 'dry-run', 'already-booked', 'timeout'].includes(r.outcome)) ? 0 : 2;
 }
 
 const stop = () => { logger.log('Stopping (signal received).'); runner.stop(); setTimeout(() => process.exit(130), 5000); };

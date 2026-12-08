@@ -4,39 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       event:
-        description: Event
-        type: choice
-        options:
-          - Module Assessment
-          - CIA-II EXAM
-          - VIVA
-          - SCOFT First-Year UG Learners Individual Photographs
-          - Assetto Corsa Car Gameplay Experience
-          - Hogwarts Legacy Gameplay Experience
-          - X-Plane 12 Flight Simulation Experience
+        description: Event title (e.g. Module Assessment)
+        type: string
+        required: true
       date:
         description: Event date (2026-12-08, 08-12-2026, today or tomorrow)
         type: string
         default: tomorrow
         required: true
       time:
-        description: Start time
-        type: choice
-        options:
-          - 8 a.m.
-          - 9 a.m.
-          - 9:45 a.m.
-          - 10:15 a.m.
-          - 10:30 a.m.
-          - 10:45 a.m.
-          - 1:15 p.m.
-          - 1:45 p.m.
-          - 2 p.m.
-          - 2:15 p.m.
-          - 3 p.m.
-          - 3:30 p.m.
-          - 3:45 p.m.
-          - any
+        description: Start time exactly as on the card (e.g. 8 a.m., 9:45 a.m.), or any
+        type: string
+        default: any
       venue:
         description: Venue (blank = any)
         type: string
@@ -55,10 +34,10 @@ on:
         type: boolean
         default: true
 
-  # Optional: book the entries in targets.json automatically.
-  # Booking windows open at 7 p.m. IST the day before (13:30 UTC). GitHub may start cron jobs a few minutes late.
-  # schedule:
-  #   - cron: '25 13 * * *'
+  # Hourly check. A target in targets.json with an "opens" time runs when that time is within 75 min; targets without one run in the 6 p.m. IST hour.
+  # The bot waits for the window and fires at the exact opening. With nothing due the job stops after a ~10 second check.
+  schedule:
+    - cron: '5 * * * *'
 
 concurrency:
   group: booking
@@ -66,7 +45,7 @@ concurrency:
 
 jobs:
   book:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
       TZ: Asia/Kolkata
@@ -81,12 +60,20 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Pending targets?
+        id: pend
+        if: github.event_name != 'workflow_dispatch'
+        run: npm ci --omit=dev --ignore-scripts && node src/pending.js
+
       - run: npm ci
+        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
 
       - name: Install Chromium
+        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Check secrets
+        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
         run: |
           if [ -z "$SEC_USERNAME" ] || [ -z "$SEC_PASSWORD" ]; then
             echo "::error::Add SEC_USERNAME and SEC_PASSWORD under Settings > Secrets and variables > Actions"
@@ -111,8 +98,10 @@ jobs:
           '
 
       - name: Run bot
+        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
         env:
-          MAX_RUNTIME_MINUTES: ${{ inputs.minutes || '120' }}
+          MAX_RUNTIME_MINUTES: ${{ inputs.minutes || steps.pend.outputs.minutes }}
+          TARGETS_FILE: ${{ github.event_name == 'workflow_dispatch' && 'targets.json' || 'due.json' }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: node src/index.js
 
