@@ -110,6 +110,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.opens != ''
         env:
           OPENS: ${{ inputs.opens }}
+          DATE: ${{ inputs.date }}
         run: node src/plan.js
 
       - name: Wait until the next hop
@@ -174,8 +175,8 @@ jobs:
           path: logs/
           retention-days: 7
 
-      - name: Chain next run until the slot opens
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.opens != '' && inputs.dry_run == false && hashFiles('logs/booked') == '' && (steps.plan.outputs.final == 'false' || (steps.bot.outcome == 'failure' && steps.plan.outputs.over != 'true'))
+      - name: Chain next run until the slot is booked
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.opens != '' && inputs.dry_run == false && steps.plan.outputs.over != 'true' && hashFiles('logs/booked') == '' && (steps.plan.outputs.final == 'false' || steps.bot.outcome != 'skipped') }}
         env:
           GH_TOKEN: ${{ github.token }}
           IN_EVENT: ${{ inputs.event }}
@@ -188,6 +189,10 @@ jobs:
           IN_OPENS: ${{ inputs.opens }}
           IN_SID: ${{ inputs.sid }}
         run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/contents/targets.json?ref=main" -H "Accept: application/vnd.github.raw" | grep -q "\"sid\": \"$IN_SID\""; then
+            echo "Target $IN_SID no longer scheduled; chain stopped."
+            exit 0
+          fi
           sleep 20
           gh workflow run book.yml --ref "${{ github.ref_name }}" \
             -f event="$IN_EVENT" -f event_other="$IN_EVENT_OTHER" -f date="$IN_DATE" \
