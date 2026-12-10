@@ -112,20 +112,24 @@ jobs:
           OPENS: ${{ inputs.opens }}
         run: node src/plan.js
 
+      - name: Wait until the next hop
+        if: steps.plan.outputs.final == 'false'
+        run: sleep $(( ${{ steps.plan.outputs.minutes }} * 60 ))
+
       - name: Pending targets?
         id: pend
-        if: github.event_name != 'workflow_dispatch'
+        if: steps.plan.outputs.final != 'false' && (github.event_name != 'workflow_dispatch')
         run: npm ci --omit=dev --ignore-scripts && node src/pending.js
 
       - run: npm ci
-        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
+        if: steps.plan.outputs.final != 'false' && (github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true')
 
       - name: Install Chromium
-        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
+        if: steps.plan.outputs.final != 'false' && (github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true')
         run: npx playwright install --with-deps chromium
 
       - name: Check secrets
-        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
+        if: steps.plan.outputs.final != 'false' && (github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true')
         run: |
           if [ -z "$SEC_USERNAME" ] || [ -z "$SEC_PASSWORD" ]; then
             echo "::error::Add SEC_USERNAME and SEC_PASSWORD under Settings > Secrets and variables > Actions"
@@ -133,7 +137,7 @@ jobs:
           fi
 
       - name: Write target from the form
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.plan.outputs.final != 'false' && (github.event_name == 'workflow_dispatch')
         env:
           IN_EVENT: ${{ inputs.event }}
           IN_EVENT_OTHER: ${{ inputs.event_other }}
@@ -155,7 +159,7 @@ jobs:
 
       - name: Run bot
         id: bot
-        if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
+        if: steps.plan.outputs.final != 'false' && (github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true')
         env:
           MAX_RUNTIME_MINUTES: ${{ steps.plan.outputs.minutes || inputs.minutes || steps.pend.outputs.minutes }}
           TARGETS_FILE: ${{ github.event_name == 'workflow_dispatch' && 'targets.json' || 'due.json' }}
@@ -171,7 +175,7 @@ jobs:
           retention-days: 7
 
       - name: Chain next run until the slot opens
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.opens != '' && inputs.dry_run == false && steps.bot.outcome != 'skipped' && steps.plan.outputs.over != 'true' && hashFiles('logs/booked') == '' && (steps.plan.outputs.final != 'true' || steps.bot.outcome == 'failure')
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.opens != '' && inputs.dry_run == false && hashFiles('logs/booked') == '' && (steps.plan.outputs.final == 'false' || (steps.bot.outcome == 'failure' && steps.plan.outputs.over != 'true'))
         env:
           GH_TOKEN: ${{ github.token }}
           IN_EVENT: ${{ inputs.event }}
