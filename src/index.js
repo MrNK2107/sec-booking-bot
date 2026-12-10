@@ -1,4 +1,5 @@
 // CLI: `node src/index.js [--login] [--dry-run]`
+const fs = require('fs');
 const config = require('./config');
 const logger = require('./logger');
 const runner = require('./runner');
@@ -26,6 +27,10 @@ async function main() {
     return 0;
   }
   const results = await runner.run(targets, { dryRun: config.dryRun });
+  if (results.some((r) => ['booked', 'already-booked'].includes(r.outcome))) {
+    fs.mkdirSync('logs', { recursive: true });
+    fs.writeFileSync('logs/booked', '1');
+  }
   return results.every((r) => ['booked', 'dry-run', 'already-booked', 'timeout'].includes(r.outcome)) ? 0 : 2;
 }
 

@@ -66,14 +66,26 @@ on:
         description: Dry run (only check, never book)
         type: boolean
         default: true
+      opens:
+        description: Booking window opening time (ISO). Set by the extension; the run chains itself until then.
+        type: string
+        required: false
+      sid:
+        description: Portal session id. Set by the extension.
+        type: string
+        required: false
 
   # Hourly check. A target in targets.json with an "opens" time runs when that time is within 75 min; targets without one run in the 6 p.m. IST hour.
   # The bot waits for the window and fires at the exact opening. With nothing due the job stops after a ~10 second check.
   schedule:
     - cron: '5 * * * *'
 
+permissions:
+  contents: read
+  actions: write
+
 concurrency:
-  group: booking
+  group: booking-${{ inputs.sid || 'cron' }}
   cancel-in-progress: false
 
 jobs:
@@ -92,6 +104,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Plan run length
+        id: plan
+        if: github.event_name == 'workflow_dispatch' && inputs.opens != ''
+        env:
+          OPENS: ${{ inputs.opens }}
+        run: node src/plan.js
 
       - name: Pending targets?
         id: pend
@@ -135,9 +154,10 @@ jobs:
           '
 
       - name: Run bot
+        id: bot
         if: github.event_name == 'workflow_dispatch' || steps.pend.outputs.run == 'true'
         env:
-          MAX_RUNTIME_MINUTES: ${{ inputs.minutes || steps.pend.outputs.minutes }}
+          MAX_RUNTIME_MINUTES: ${{ steps.plan.outputs.minutes || inputs.minutes || steps.pend.outputs.minutes }}
           TARGETS_FILE: ${{ github.event_name == 'workflow_dispatch' && 'targets.json' || 'due.json' }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: node src/index.js
@@ -149,3 +169,24 @@ jobs:
           name: booking-logs-${{ github.run_number }}
           path: logs/
           retention-days: 7
+
+      - name: Chain next run until the slot opens
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.opens != '' && inputs.dry_run == false && steps.bot.outcome != 'skipped' && steps.plan.outputs.over != 'true' && hashFiles('logs/booked') == '' && (steps.plan.outputs.final != 'true' || steps.bot.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_EVENT: ${{ inputs.event }}
+          IN_EVENT_OTHER: ${{ inputs.event_other }}
+          IN_TIME: ${{ inputs.time }}
+          IN_TIME_OTHER: ${{ inputs.time_other }}
+          IN_DATE: ${{ inputs.date }}
+          IN_VENUE: ${{ inputs.venue }}
+          IN_PURPOSE: ${{ inputs.purpose }}
+          IN_OPENS: ${{ inputs.opens }}
+          IN_SID: ${{ inputs.sid }}
+        run: |
+          sleep 20
+          gh workflow run book.yml --ref "${{ github.ref_name }}" \
+            -f event="$IN_EVENT" -f event_other="$IN_EVENT_OTHER" -f date="$IN_DATE" \
+            -f time="$IN_TIME" -f time_other="$IN_TIME_OTHER" -f venue="$IN_VENUE" \
+            -f purpose="$IN_PURPOSE" -f opens="$IN_OPENS" -f sid="$IN_SID" \
+            -f minutes=345 -f dry_run=false
