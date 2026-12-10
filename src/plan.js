@@ -3,7 +3,7 @@ const MIN = 60000;
 function plan(opens, now = Date.now()) {
   const left = Math.ceil((Date.parse(opens) - now) / MIN);
   if (!Number.isFinite(left)) return null;
-  if (left + 15 <= 345) return { minutes: Math.max(20, left + 15), final: true, over: left < -15 };
+  if (left + 90 <= 345) return { minutes: Math.max(20, left + 90), final: true, over: left < -90 };
   return { minutes: Math.min(330, left - 20), final: false, over: false };
 }
 
